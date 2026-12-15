@@ -32,6 +32,7 @@ jobs:
           state_file = ".loreever_posted.json"
           seen = json.load(open(state_file, "r", encoding="utf-8")) if os.path.exists(state_file) else []
           handle, pw = os.environ["BSKY_HANDLE"].lstrip("@").strip(), os.environ["BSKY_APP_PASSWORD"].strip()
+          if not handle or not pw: raise SystemExit("Missing BSKY_HANDLE or BSKY_APP_PASSWORD secret in GitHub Settings.")
           feed = feedparser.parse(os.environ["RSS_URL"])
           if not feed.entries: raise SystemExit("No RSS entries found.")
           entry = next((e for e in feed.entries if str(getattr(e, "id", "") or getattr(e, "link", "") or getattr(e, "title", "")).strip() not in seen), None)
@@ -39,7 +40,9 @@ jobs:
           eid = str(getattr(entry, "id", "") or getattr(entry, "link", "") or getattr(entry, "title", "")).strip()
           title, link = getattr(entry, "title", "").strip(), getattr(entry, "link", "").strip()
           desc = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", "")).strip()
-          sess = requests.post("https://bsky.social/xrpc/com.atproto.server.createSession", json={"identifier": handle, "password": pw}, timeout=20).json()
+          sess_r = requests.post("https://bsky.social/xrpc/com.atproto.server.createSession", json={"identifier": handle, "password": pw}, timeout=20)
+          sess = sess_r.json() if "application/json" in sess_r.headers.get("content-type", "") else {"status": sess_r.status_code, "text": sess_r.text[:200]}
+          if "accessJwt" not in sess: raise SystemExit(f"Bluesky login failed ({sess_r.status_code}): {sess}")
           jwt, did = sess["accessJwt"], sess["did"]
           is_vid = lambda u: bool(re.search(r"\.(mp4|mov|webm|m3u8)(\?|$)", u or "", re.I))
           img_url = next((mt["url"] for mt in (getattr(entry, "media_thumbnail", []) or []) if mt.get("url") and not is_vid(mt["url"])), "")
