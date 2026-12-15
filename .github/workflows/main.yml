@@ -21,10 +21,10 @@ jobs:
       - env:
           BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
           BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
-          RSS_URL: "https://feeds.npr.org/1003/rss.xml"
+          RSS_URL: "https://feeds.nbcnews.com/nbcnews/public/news"
           POST_TEMPLATE: "{{title}}\n\nRead more..."
           CTA_KEYWORD: "Read more..."
-          CTA_URL: "https://fee8c87gz4iksjkitof66a0xf1.hop.clickbank.net/?&tid=017"
+          CTA_URL: "https://fee8c87gz4iksjkitof66a0xf1.hop.clickbank.net/?&tid=08"
         run: |
           python - << 'PY'
           import io, json, os, re, datetime, feedparser, requests
