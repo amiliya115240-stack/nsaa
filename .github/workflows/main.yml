@@ -1,0 +1,86 @@
+# Save as .github/workflows/loreever-bluesky.yml in a private GitHub repo.
+# Add Repository Secrets: BSKY_HANDLE and BSKY_APP_PASSWORD
+name: Loreever Bluesky RSS Autoposter
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests pillow feedparser
+      - env:
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          RSS_URL: "https://abcnews.com/abcnews/usheadlines"
+          POST_TEMPLATE: "{{title}}\n\nRead more..."
+          CTA_KEYWORD: "Read more..."
+          CTA_URL: "https://fee8c87gz4iksjkitof66a0xf1.hop.clickbank.net/?&tid=08"
+        run: |
+          python - << 'PY'
+          import io, json, os, re, datetime, feedparser, requests
+          from PIL import Image
+          state_file = ".loreever_posted.json"
+          seen = json.load(open(state_file, "r", encoding="utf-8")) if os.path.exists(state_file) else []
+          handle, pw = os.environ["BSKY_HANDLE"].lstrip("@").strip(), os.environ["BSKY_APP_PASSWORD"].strip()
+          feed = feedparser.parse(os.environ["RSS_URL"])
+          if not feed.entries: raise SystemExit("No RSS entries found.")
+          entry = next((e for e in feed.entries if str(getattr(e, "id", "") or getattr(e, "link", "") or getattr(e, "title", "")).strip() not in seen), None)
+          if entry is None: raise SystemExit(0)
+          eid = str(getattr(entry, "id", "") or getattr(entry, "link", "") or getattr(entry, "title", "")).strip()
+          title, link = getattr(entry, "title", "").strip(), getattr(entry, "link", "").strip()
+          desc = re.sub(r"<[^>]+>", " ", getattr(entry, "summary", "")).strip()
+          sess = requests.post("https://bsky.social/xrpc/com.atproto.server.createSession", json={"identifier": handle, "password": pw}, timeout=20).json()
+          jwt, did = sess["accessJwt"], sess["did"]
+          is_vid = lambda u: bool(re.search(r"\.(mp4|mov|webm|m3u8)(\?|$)", u or "", re.I))
+          img_url = next((mt["url"] for mt in (getattr(entry, "media_thumbnail", []) or []) if mt.get("url") and not is_vid(mt["url"])), "")
+          if not img_url:
+              img_url = next((mc["url"] for mc in (getattr(entry, "media_content", []) or []) if mc.get("url") and not str(mc.get("type", "")).startswith("video/") and mc.get("medium") != "video" and not is_vid(mc["url"])), "")
+          if not img_url:
+              img_url = next((enc["href"] for enc in (getattr(entry, "enclosures", []) or []) if enc.get("href") and str(enc.get("type", "")).startswith("image/") and not is_vid(enc["href"])), "")
+          embed = None
+          if img_url:
+              im = Image.open(io.BytesIO(requests.get(img_url, timeout=20).content)).convert("RGB")
+              im.thumbnail((1600, 1600))
+              w, h = im.size
+              data_bytes = b""
+              for q in (88, 76, 62):
+                  buf = io.BytesIO(); im.save(buf, format="JPEG", quality=q)
+                  if buf.tell() <= 920000: data_bytes = buf.getvalue(); break
+              if data_bytes:
+                  blob = requests.post("https://bsky.social/xrpc/com.atproto.repo.uploadBlob", headers={"Authorization": f"Bearer {jwt}", "Content-Type": "image/jpeg"}, data=data_bytes, timeout=30).json()["blob"]
+                  embed = {"$type": "app.bsky.embed.images", "images": [{"alt": title[:300], "image": blob, "aspectRatio": {"width": w, "height": h}}]}
+          cta_target = os.environ.get("CTA_URL", "").strip() or link
+          text = os.environ["POST_TEMPLATE"].replace("{{title}}", title).replace("{{description}}", desc).replace("{{link}}", link).replace("{{cta_url}}", cta_target)[:295]
+          kw = os.environ.get("CTA_KEYWORD", "").strip()
+          facets = []
+          if kw and kw in text and cta_target.startswith("http"):
+              idx = text.index(kw); b0 = len(text[:idx].encode("utf-8"))
+              facets.append({"index": {"byteStart": b0, "byteEnd": b0 + len(kw.encode("utf-8"))}, "features": [{"$type": "app.bsky.richtext.facet#link", "uri": cta_target}]})
+          rec = {"$type": "app.bsky.feed.post", "text": text, "createdAt": datetime.datetime.utcnow().isoformat() + "Z"}
+          if facets: rec["facets"] = facets
+          if embed: rec["embed"] = embed
+          r = requests.post("https://bsky.social/xrpc/com.atproto.repo.createRecord", headers={"Authorization": f"Bearer {jwt}"}, json={"repo": did, "collection": "app.bsky.feed.post", "record": rec}, timeout=20)
+          r.raise_for_status()
+          print("POSTED:", r.json())
+          if eid:
+              seen = (seen + [eid])[-300:]
+              json.dump(seen, open(state_file, "w", encoding="utf-8"))
+          PY
+      - run: |
+          if [ -n "$(git status --porcelain .loreever_posted.json)" ]; then
+            git config user.name "Loreever Bot"
+            git config user.email "bot@users.noreply.github.com"
+            git add .loreever_posted.json
+            git commit -m "Update posted RSS state [skip ci]"
+            git push
+          fi
